@@ -13,7 +13,7 @@ class HFModel:
             prompt,
             max_new_tokens=60,
             do_sample=True,
-            temperature=0.6,
+            temperature=0.5,
             top_p=0.9,
             return_full_text=False
         )

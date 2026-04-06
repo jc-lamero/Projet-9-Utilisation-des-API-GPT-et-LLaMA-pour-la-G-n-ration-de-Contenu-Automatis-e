@@ -1,114 +1,115 @@
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-import locale
-locale.getpreferredencoding = lambda: "UTF-8"
+# Services
+from services.data_service import load_data, get_relevant_examples
+from services.prompt_builder import build_prompt
 
 # Models
 from models.hf_model import HFModel
-from openai import OpenAI
-from transformers import pipeline
+from models.llama_model import LlamaModel
+from models.gpt_model import GPTModel
+
+# Utils
+from utils.cleaner import clean_response
 
 app = FastAPI()
 
-# INIT GPT
-client = OpenAI(api_key="YOUR_API_KEY")
+# INIT DATA
+df = load_data()
 
-# INIT LLaMA (TinyLlama optimisé)
-llama_pipeline = pipeline(
-    "text-generation",
-    model="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
-)
-
-# INIT HF MODEL
+# INIT MODELS
 hf_model = HFModel()
+llama_model = LlamaModel()
+gpt_model = GPTModel(api_key="YOUR_API_KEY")
 
-# -------- CLEAN FUNCTION --------
-def clean_response(text: str):
-    if "Agent:" in text:
-        text = text.split("Agent:")[-1]
-
-    if "Réponse :" in text:
-        text = text.split("Réponse :")[-1]
-
-    return text.strip()
-
-
-# -------- REQUEST --------
+# REQUEST
 class Request(BaseModel):
     message: str
-    model: str  # gpt / llama / hf
+    model: str # hf / llama / gpt / auto
 
 
 @app.get("/")
 def home():
-    return {"message": "API opérationnelle 🚀"}
+    return {"message": "API propre et fonctionnelle 🚀"}
 
 
-# -------- ROUTE --------
 @app.post("/generate")
 def generate_text(request: Request):
+    
+    examples = get_relevant_examples(df, request.message, 3)
 
-    message = request.message
+    prompt = build_prompt(request.message, examples)
 
-    # 🔥 CONTEXTE MÉTIER SIMPLE (anti-hallucination)
-    if "remboursement" in message.lower():
-        contexte = "Le client demande un remboursement."
-    elif "retard" in message.lower():
-        contexte = "Le client a un problème de livraison."
-    elif "produit" in message.lower():
-        contexte = "L'entreprise vend des services numériques."
-    else:
-        contexte = ""
+    if request.model == "hf":
+        result = hf_model.generate(prompt)
 
-    # 🔥 PROMPT PRO
-    prompt = f"""
-{contexte}
-
-Tu es un agent de support client professionnel.
-
-Contraintes STRICTES :
-- Réponds en français
-- Maximum 2 phrases
-- Ne génère PAS de dialogue
-- Ne répète PAS la question
-- Ne JAMAIS inventer d'informations
-- Si tu ne sais pas → demande une précision
-
-Question client :
-{message}
-
-Réponse :
-"""
-
-    # -------- GPT --------
-    if request.model == "gpt":
-        response = client.chat.completions.create(
-            model="gpt-4.1-mini",
-            messages=[
-                {"role": "system", "content": "Tu es un agent SAV expert."},
-                {"role": "user", "content": prompt}
-            ]
-        )
-        return {"response": clean_response(response.choices[0].message.content)}
-
-    # -------- LLaMA --------
     elif request.model == "llama":
-        result = llama_pipeline(
-            prompt,
-            max_new_tokens=60,
-            do_sample=True,
-            temperature=0.6,
-            top_p=0.9,
-            return_full_text=False,
-            eos_token_id=llama_pipeline.tokenizer.eos_token_id
-        )
+        result = llama_model.generate(prompt)
 
-        return {"response": clean_response(result[0]["generated_text"])}
+    elif request.model == "gpt":
+        try:
+            result = gpt_model.generate(prompt)
+        except:
+            return {"error": "Clé API GPT invalide ou absente"}
 
-    # -------- HF --------
-    elif request.model == "hf":
-        return {"response": clean_response(hf_model.generate(prompt))}
+    elif request.model == "auto":
+
+        responses = {}
+
+         # HF
+        try:
+            responses["hf"] = hf_model.generate(prompt)
+        except:
+            responses["hf"] = ""
+
+         # LLaMA
+        try:
+            responses["llama"] = llama_model.generate(prompt)
+        except:
+            responses["llama"] = ""
+
+         # GPT
+        try:
+            responses["gpt"] = gpt_model.generate(prompt)
+        except:
+            responses["gpt"] = ""
+
+         # Nettoyage
+        for key in responses:
+             responses[key] = clean_response(responses[key])
+
+        best_model = None
+        best_score = -1
+
+        for model_name, text in responses.items():
+            s = score_response(text)
+
+            if s > best_score:
+               best_score = s
+               best_model = model_name
+
+        return {
+                "model_used": best_model,
+                "response": responses[best_model],
+                "all_responses": responses
+        }
 
     else:
         return {"error": "Modèle non supporté"}
+
+    return {"response": clean_response(result)}
+
+def score_response(text):
+    score = 0
+
+    if len(text) > 20:
+        score += 1
+
+    if "désolé" in text.lower():
+        score += 1
+
+    if "?" not in text:
+        score += 1
+
+    return score
